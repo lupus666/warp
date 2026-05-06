@@ -301,6 +301,54 @@ impl FontDB {
         }
     }
 
+    /// Returns preferred languages for font cascade/fallback.
+    /// Always includes "en" to ensure English font coverage.
+    /// On CJK systems, the system language is prepended so that
+    /// appropriate CJK fonts appear in the fallback chain.
+    fn system_languages_for_cascade() -> Vec<String> {
+        use std::sync::OnceLock;
+        static LANGS: OnceLock<Vec<String>> = OnceLock::new();
+        LANGS
+            .get_or_init(|| {
+                let mut langs = Vec::with_capacity(2);
+
+                // Detect system language from environment
+                if let Ok(lang_str) = std::env::var("LC_ALL")
+                    .or_else(|_| std::env::var("LC_CTYPE"))
+                    .or_else(|_| std::env::var("LANG"))
+                {
+                    if let Some(primary) = lang_str.split(['.', '_']).next() {
+                        if !primary.is_empty()
+                            && primary != "en"
+                            && primary != "C"
+                            && primary != "POSIX"
+                        {
+                            // Map common language codes to macOS language identifiers
+                            let mac_lang = match primary {
+                                "zh" => {
+                                    // Check region to distinguish Simplified vs Traditional
+                                    if lang_str.contains("TW")
+                                        || lang_str.contains("HK")
+                                        || lang_str.contains("Hant")
+                                    {
+                                        "zh-Hant"
+                                    } else {
+                                        "zh-Hans"
+                                    }
+                                }
+                                other => other,
+                            };
+                            langs.push(mac_lang.to_string());
+                        }
+                    }
+                }
+
+                langs.push("en".to_string());
+                langs
+            })
+            .clone()
+    }
+
     pub fn load_family_name_from_id(&self, id: FamilyId) -> Option<String> {
         self.families.get(&id).map(|s| s.name.clone())
     }
@@ -424,11 +472,13 @@ impl FontDB {
 
                 // Make sure we've loaded fallback fonts for the selected font.
                 if !self.fallback_fonts.contains_key(&font_id) {
+                    let languages = Self::system_languages_for_cascade();
+                    let lang_refs: Vec<&str> = languages.iter().map(|s| s.as_str()).collect();
                     self.fallback_fonts.insert(
                         font_id,
                         Arc::new(self.cascade_list_for_languages(
                             &self.font(font_id).native_font(),
-                            &["en"],
+                            &lang_refs,
                         )),
                     );
                 }
